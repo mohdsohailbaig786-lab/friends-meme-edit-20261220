@@ -1,0 +1,91 @@
+name: Render private meme edit
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg
+          python -m pip install gdown
+      - name: Render and validate
+        run: |
+          python - <<'PY'
+          import subprocess as sp, json, os
+          from pathlib import Path
+          def run(a):
+           print('Running',a[0],flush=True); sp.run(a,check=True)
+          run(['gdown','https://drive.google.com/uc?id=1D9ZZXUQrRcuDjXXvbUUKOcTsUFdXhaWa','-O','source.mp4'])
+          p=json.loads(sp.check_output(['ffprobe','-v','error','-show_streams','-show_format','-of','json','source.mp4']))
+          d=float(p['format']['duration']); assert 39<d<44
+          v=next(s for s in p['streams'] if s['codec_type']=='video'); assert (v['width'],v['height'])==(1088,1440)
+          f=[
+          '[0:v]fps=30,setpts=PTS-STARTPTS,setsar=135/136[base]',
+          '[6:v]split=2[t1][t2]',
+          '[t1]trim=start=1:duration=2,setpts=PTS-STARTPTS+15/TB,scale=300:-2,setsar=1[tea1]',
+          '[t2]trim=start=6:duration=2,setpts=PTS-STARTPTS+32/TB,scale=300:-2,setsar=1[tea2]',
+          '[7:v]split=2[intro][sticker]',
+          '[sticker]trim=duration=1.5,setpts=PTS-STARTPTS+26.5/TB,scale=280:-2,setsar=1[chalo]',
+          "[base][tea1]overlay=30:60:enable='between(t,15,17)':eof_action=pass[b1]",
+          "[b1][tea2]overlay=30:60:enable='between(t,32,34)':eof_action=pass[b2]",
+          "[b2][chalo]overlay=W-w-30:60:enable='between(t,26.5,28)':eof_action=pass[mv]",
+          '[intro]trim=duration=2.5,setpts=PTS-STARTPTS,fps=30,scale=1088:1440:force_original_aspect_ratio=decrease,pad=1088:1440:(ow-iw)/2:(oh-ih)/2,setsar=135/136,format=yuv420p[iv]',
+          '[7:a]atrim=duration=2.5,asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,apad,atrim=duration=2.5[ia]',
+          '[0:a]aresample=48000,aformat=channel_layouts=stereo,asplit=2[voice][side]',
+          '[1:a]atrim=duration='+str(d)+',asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,volume=0.10[bg]',
+          '[bg][side]sidechaincompress=threshold=0.025:ratio=10:attack=15:release=400[duck]'
+          ]
+          for idx,start,dur,label in [(2,5.5,1.9,'a'),(3,12,2.2,'b'),(4,23.5,2,'c'),(5,36.1,4.2,'e')]:
+           f.append(f'[{idx}:a]atrim=duration={dur},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,loudnorm=I=-24:TP=-6:LRA=7,volume=0.65,adelay={int(start*1000)}|{int(start*1000)}[{label}]')
+          f += ['[voice][duck][a][b][c][e]amix=inputs=6:duration=first:normalize=0,alimiter=limit=0.95:level=0,apad,atrim=duration='+str(d)+'[ma]','[iv][ia][mv][ma]concat=n=2:v=1:a=1[outv][outa]']
+          cmd=['ffmpeg','-y','-hide_banner','-loglevel','warning','-filter_complex_threads','1','-i','source.mp4','-stream_loop','-1','-i','kidding-around.mp3']
+          for n in ['ayein.mp3','kya-kar-raha.mp3','wah-scene.mp3','khatam.mp3','tea-laugh.mp4','chalo-intro.mp4']:cmd+=['-i',n]
+          cmd += ['-filter_complex',';'.join(f),'-map','[outv]','-map','[outa]','-c:v','libx264','-preset','fast','-crf','25','-maxrate','2700k','-bufsize','5400k','-pix_fmt','yuv420p','-c:a','aac','-b:a','128k','-movflags','+faststart','friends-meme-final.mp4']
+          run(cmd)
+          assert os.path.getsize('friends-meme-final.mp4')<18000000
+          out=json.loads(sp.check_output(['ffprobe','-v','error','-show_format','-show_streams','-of','json','friends-meme-final.mp4']))
+          Path('final-probe.json').write_text(json.dumps(out,indent=2))
+          run(['ffmpeg','-v','error','-i','friends-meme-final.mp4','-f','null','-'])
+          Path('SOURCES.md').write_text('''# Private personal meme edit — sources and timing
+          Source footage: owner-shared Google Drive file https://drive.google.com/file/d/1D9ZZXUQrRcuDjXXvbUUKOcTsUFdXhaWa/view
+          Original: 40.517322s, 1088x1440, stereo AAC. Frames 3/18/35 confirmed expected footage.
+          ## Music — free licensed, NOT public domain
+          Kidding Around by Ahjay Stelino (Mixkit), https://mixkit.co/free-stock-music/mood/humorous/
+          File https://assets.mixkit.co/music/9/9.mp3
+          Mixkit Stock Music Free License https://mixkit.co/license/#musicFree permits free commercial/noncommercial web/social video use. No standalone redistribution or rights-management registration. Quiet bed with sidechain speech ducking.
+          ## Meme assets — COPYRIGHTED / RIGHTS UNVERIFIED, NOT freely licensed
+          No verified public-domain or free reuse license for any meme asset below. Download availability does not establish a license. Personal edit only; no claim that it is copyright-free or cleared for publication.
+          - Chalo kid intro + sticker: https://indianmemetemplates.com/chalo/ ; file https://indianmemetemplates.com/wp-content/uploads/chalo.mp4
+          - Boy Drinking Tea And Laughing reaction: https://indianmemetemplates.com/boy-drinking-tea-and-laughing/ ; file https://indianmemetemplates.com/wp-content/uploads/Boy-Drinking-Tea-And-Laughing.mp4
+          - Ayein (AK): https://www.myinstants.com/en/instant/ak-39867/ ; https://www.myinstants.com/media/sounds/ak.mp3
+          - Kya kar raha hai tu: https://www.myinstants.com/en/instant/kya-kar-raha-hai-tu-44356/ ; https://www.myinstants.com/media/sounds/kya-kar-raha-hai-tu.mp3
+          - Wah kya scene hai: https://www.myinstants.com/en/instant/wah-kya-scene-hai-80384/ ; https://www.myinstants.com/media/sounds/wah-kya-scene-hai.mp3
+          - Rahul Gandhi Khatam Tata good bye: https://www.myinstants.com/en/instant/rahul-gandhi-khatam-tata-good-bye-18198/ ; https://www.myinstants.com/media/sounds/rahul-gandhi-khatam-tata-good-bye.mp3
+          ## Final timeline (seconds)
+          0–2.5 Chalo intro, then ALL original footage.
+          8.0 Ayein; 14.5 Kya kar raha; 26.0 Wah scene; 38.6 Khatam (4.2-second excerpt).
+          17.5–19.5 and 34.5–36.5 small tea-laugh overlays; 29.0–30.5 Chalo sticker. Overlay clip audio muted; original voice retained throughout main footage.
+          Music set to 10 percent before sidechain ducking; meme sounds normalized to -24 LUFS then 65 percent. Final limiter peak 0.95.
+          Assets checked December 20, 2026. Private repository; no public hosting.
+          ''')
+          
+          PY
+      - name: Save small final privately for retrieval
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add friends-meme-final.mp4 final-probe.json SOURCES.md
+          git commit -m 'Save private finished meme edit and asset credits'
+          git push
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: friends-meme-final
+          path: friends-meme-final.mp4
+          retention-days: 7
