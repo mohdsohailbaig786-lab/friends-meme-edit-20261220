@@ -1,0 +1,38 @@
+name: Verify source footage
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg
+          python -m pip install gdown
+      - name: Fetch source on runner only
+        run: |
+          mkdir -p verification
+          curl -L --fail --retry 2 'https://drive.google.com/uc?export=download&id=1D9ZZXUQrRcuDjXXvbUUKOcTsUFdXhaWa' -o source.mp4
+          if ! ffprobe -v error source.mp4 >/dev/null 2>&1; then
+            rm -f source.mp4
+            gdown 'https://drive.google.com/uc?id=1D9ZZXUQrRcuDjXXvbUUKOcTsUFdXhaWa' -O source.mp4
+          fi
+          ffprobe -v error -show_format -show_streams -of json source.mp4 > verification/probe.json
+          python -c "import json; p=json.load(open('verification/probe.json')); d=float(p['format']['duration']); assert 39 <= d <= 44, d; assert any(s['codec_type']=='audio' for s in p['streams']), 'no audio'"
+          for t in 3 18 35; do ffmpeg -hide_banner -loglevel error -ss $t -i source.mp4 -frames:v 1 -vf scale=480:-2 verification/frame-$t.jpg; done
+      - name: Commit verification only to private repository
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add verification
+          git commit -m 'Add source probe and three verification frames'
+          git push
+      - uses: actions/upload-artifact@v4
+        with:
+          name: source-verification
+          path: verification/
+          retention-days: 7
